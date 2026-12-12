@@ -1,0 +1,15 @@
+!include ../galera_3nodes.cnf
+
+[mysqld.1]
+wsrep_provider_options='base_port=@mysqld.1.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS;gcache.size=2G'
+
+[mysqld.2]
+wsrep_provider_options='base_port=@mysqld.2.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS;gcache.size=2G'
+
+[mysqld.3]
+wsrep_provider_options='base_port=@mysqld.3.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS;gcache.size=2G'
+
+[mysqld]
+# The binlogs of a continuous workload fill the disk; this test doesn't need them.
+skip-log-bin
+wsrep_applier_threads=4

@@ -1,0 +1,34 @@
+SET SESSION wsrep_sync_wait = 0;
+CREATE TABLE t1 (id INT PRIMARY KEY, v BIGINT NOT NULL DEFAULT 0, pad CHAR(200) NOT NULL DEFAULT '') ENGINE = InnoDB;
+CREATE TABLE t2 LIKE t1;
+CREATE TABLE stop_flag (a INT) ENGINE = InnoDB;
+SET SESSION cte_max_recursion_depth = 1000000;
+INSERT INTO t1 (id, pad) WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 20000) SELECT n, REPEAT('x', 200) FROM s;
+INSERT INTO t2 SELECT * FROM t1;
+CREATE PROCEDURE workload(IN base INT) BEGIN DECLARE i INT DEFAULT 0; DECLARE lo INT; DECLARE CONTINUE HANDLER FOR SQLEXCEPTION ROLLBACK; WHILE (SELECT COUNT(*) FROM stop_flag) = 0 DO SET lo = base + (i % 40) * (100 + 10); START TRANSACTION; UPDATE t1 SET v = v + 1 WHERE id BETWEEN lo AND lo + 100; UPDATE t2 SET v = v + 1 WHERE id BETWEEN lo AND lo + 100; COMMIT; DO SLEEP(0.02); SET i = i + 1; END WHILE; END//
+CALL workload(1);
+CALL workload(10001);
+SET SESSION wsrep_sync_wait = 0;
+SET SESSION wsrep_dirty_reads = 1;
+# cycle 0: node_3 frozen in state Joining
+SET SESSION wsrep_sync_wait = 0;
+SET SESSION wsrep_dirty_reads = 1;
+# cycle 1: node_3 frozen in state Joining
+SET SESSION wsrep_sync_wait = 0;
+SET SESSION wsrep_dirty_reads = 1;
+# cycle 2: node_3 frozen in state Joining
+SET SESSION wsrep_sync_wait = 0;
+SET SESSION wsrep_dirty_reads = 1;
+# cycle 3: node_3 frozen in state Joining
+SET SESSION wsrep_sync_wait = 0;
+SET SESSION wsrep_dirty_reads = 1;
+# cycle 4: node_3 frozen in state Joining
+INSERT INTO stop_flag VALUES (1);
+SET SESSION wsrep_sync_wait = 0;
+SET SESSION wsrep_dirty_reads = 1;
+include/assert.inc [node_3 rejoined after its IST was interrupted]
+DROP PROCEDURE workload;
+DROP TABLE t1, t2, stop_flag;
+CALL mtr.add_suppression("(Transport endpoint is not connected|Socket is not connected|evicted|non-primary|Primary component)");
+CALL mtr.add_suppression("(Transport endpoint is not connected|Socket is not connected|evicted|non-primary|State transfer to .* failed)");
+CALL mtr.add_suppression("(Transport endpoint is not connected|Socket is not connected|evicted|non-primary|State transfer to .* failed)");

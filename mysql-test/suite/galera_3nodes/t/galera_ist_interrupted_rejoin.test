@@ -1,0 +1,140 @@
+#
+# A node whose IST is interrupted several times by its own eviction must still
+# rejoin once it is reachable again.
+#
+# node_1 and node_2 run a write workload of large transactions. node_3 is frozen
+# with SIGSTOP until the others evict it (evs.suspect_timeout), then resumed with
+# SIGCONT. As soon as it starts receiving IST it is frozen again, so each rejoin
+# is interrupted mid-IST. After the last interruption node_3 is resumed for good.
+#
+# Correct behaviour: once the workload stops, node_3 reaches Joined or Synced.
+# If it does not within 10 minutes, the test saves the thread stacks of
+# node_3 (gdb) next to the vardir before failing.
+#
+# Seen while testing PXC-5387: after interruptions like these, node_3 reached
+# PRIMARY and then did nothing for 38 minutes: it never requested a state
+# transfer, while its group communication stayed alive.
+#
+--source include/big_test.inc
+--source include/galera_cluster.inc
+
+--let $rows = 20000
+--let $range = 100
+--let $cycles = 5
+
+--let $galera_connection_name = node_3
+--let $galera_server_number = 3
+--source include/galera_connect.inc
+--connection node_3
+--let $pidfile_3 = `SELECT @@pid_file`
+--connect node_1b, 127.0.0.1, root, , test, $NODE_MYPORT_1
+--connect node_2b, 127.0.0.1, root, , test, $NODE_MYPORT_2
+
+--connection node_1
+SET SESSION wsrep_sync_wait = 0;
+CREATE TABLE t1 (id INT PRIMARY KEY, v BIGINT NOT NULL DEFAULT 0, pad CHAR(200) NOT NULL DEFAULT '') ENGINE = InnoDB;
+CREATE TABLE t2 LIKE t1;
+CREATE TABLE stop_flag (a INT) ENGINE = InnoDB;
+SET SESSION cte_max_recursion_depth = 1000000;
+--eval INSERT INTO t1 (id, pad) WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < $rows) SELECT n, REPEAT('x', 200) FROM s
+INSERT INTO t2 SELECT * FROM t1;
+--delimiter //
+eval CREATE PROCEDURE workload(IN base INT) BEGIN DECLARE i INT DEFAULT 0; DECLARE lo INT; DECLARE CONTINUE HANDLER FOR SQLEXCEPTION ROLLBACK; WHILE (SELECT COUNT(*) FROM stop_flag) = 0 DO SET lo = base + (i % 40) * ($range + 10); START TRANSACTION; UPDATE t1 SET v = v + 1 WHERE id BETWEEN lo AND lo + $range; UPDATE t2 SET v = v + 1 WHERE id BETWEEN lo AND lo + $range; COMMIT; DO SLEEP(0.02); SET i = i + 1; END WHILE; END//
+--delimiter ;
+
+--connection node_2
+--let $wait_timeout = 300
+--let $wait_condition = SELECT COUNT(*) = 1 FROM information_schema.routines WHERE routine_name = 'workload'
+--source include/wait_condition.inc
+--connection node_3
+--let $wait_timeout = 300
+--let $wait_condition = SELECT COUNT(*) = 1 FROM information_schema.routines WHERE routine_name = 'workload'
+--source include/wait_condition.inc
+
+--connection node_1b
+--send CALL workload(1)
+--connection node_2b
+--send CALL workload(10001)
+--connection node_1
+--sleep 10
+
+# Evict node_3 once, then repeatedly let it start its IST and evict it again.
+--exec kill -STOP `cat $pidfile_3`
+--connection node_1
+--let $wait_timeout = 120
+--let $wait_condition = SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size'
+--source include/wait_condition.inc
+
+--let $c = 0
+while ($c < $cycles)
+{
+  # Resume node_3 and freeze it again while it receives IST.
+  --exec kill -CONT `cat $pidfile_3`
+  --connection node_3
+  --source include/wait_until_connected_again.inc
+  SET SESSION wsrep_sync_wait = 0;
+  SET SESSION wsrep_dirty_reads = 1;
+  --let $recv_queue = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue'`
+  --exec echo "cycle $c: node_3 resumed with receive queue $recv_queue" >> $MYSQLTEST_VARDIR/log/ist_interrupted_cycles.log
+  --let $wait_timeout = 180
+  --let $wait_condition = SELECT VARIABLE_VALUE LIKE 'Joining%' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment'
+  --source include/wait_condition.inc
+  --let $state_at_freeze = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment'`
+  --let $delay = `SELECT $c % 3`
+  --sleep $delay
+  --exec kill -STOP `cat $pidfile_3`
+  --echo # cycle $c: node_3 frozen in state $state_at_freeze
+  --connection node_1
+  --let $wait_timeout = 120
+  --let $wait_condition = SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size'
+  --source include/wait_condition.inc
+  --inc $c
+}
+
+# Stop the workload, then resume node_3 for good. Without new writes it has
+# no reason not to rejoin within the time limit.
+--connection node_1
+INSERT INTO stop_flag VALUES (1);
+--connection node_1b
+--reap
+--connection node_2b
+--reap
+--exec kill -CONT `cat $pidfile_3`
+
+--connection node_3
+--source include/wait_until_connected_again.inc
+SET SESSION wsrep_sync_wait = 0;
+SET SESSION wsrep_dirty_reads = 1;
+--let $wait_timeout = 600
+--let $wait_condition = SELECT VARIABLE_VALUE IN ('Joined', 'Synced') FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment'
+--source include/wait_condition.inc
+--let $state_3 = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment'`
+if ($state_3 != Joined)
+{
+  if ($state_3 != Synced)
+  {
+    --echo # node_3 did not rejoin; state: $state_3. Saving its thread stacks.
+    --exec sudo -n gdb -p `cat $pidfile_3` -batch -ex "set pagination off" -ex "thread apply all bt" > $MYSQLTEST_VARDIR/../stall_node3_stacks.txt 2>&1 || true
+    --exec cp $MYSQLTEST_VARDIR/log/mysqld.3.err $MYSQLTEST_VARDIR/../stall_node3.err
+  }
+}
+--let $assert_text = node_3 rejoined after its IST was interrupted
+--let $assert_cond = "$state_3" IN ("Joined", "Synced")
+--source include/assert.inc
+
+#
+# Cleanup
+#
+--connection node_1
+DROP PROCEDURE workload;
+DROP TABLE t1, t2, stop_flag;
+--connection node_3
+--let $wait_timeout = 900
+--let $wait_condition = SELECT VARIABLE_VALUE = 'Synced' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment'
+--source include/wait_condition.inc
+
+CALL mtr.add_suppression("(Transport endpoint is not connected|Socket is not connected|evicted|non-primary|Primary component)");
+--connection node_1
+CALL mtr.add_suppression("(Transport endpoint is not connected|Socket is not connected|evicted|non-primary|State transfer to .* failed)");
+--connection node_2
+CALL mtr.add_suppression("(Transport endpoint is not connected|Socket is not connected|evicted|non-primary|State transfer to .* failed)");
