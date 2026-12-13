@@ -1,0 +1,116 @@
+#
+# Wsrep_async_monitor: a replica worker killed just before the monitor, while a
+# skipped seqno is still at the head of the queue (ticket 7).
+# thd_enter_async_monitor() returns early because thd->killed is set, so it
+# doesn't pop the skipped head; thd_leave_async_monitor() then calls leave(T2)
+# while T1 is at the head: "Sequence number mismatch in leave()" and the
+# server aborts (assert in debug builds, unireg_abort(1) in release builds).
+#
+#   T0  INSERT t1   blocked by a local uncommitted insert of the same key, at
+#                   the head of the queue
+#   T1  INSERT t2   GTID already executed on the replica -> skip(T1) while T0
+#                   is still ahead, so T1 stays queued
+#   T0 enters, leaves and commits; T1 (skipped) is now the head.
+#   T2  INSERT t3   passes the commit-order wait, stops before the monitor,
+#                   and is killed with KILL QUERY
+#
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_log_bin.inc
+--source include/force_restart.inc
+
+--connect node_2a, 127.0.0.1, root, , test, $NODE_MYPORT_2
+--source include/galera_cluster_master_slave.inc
+--disconnect node_2a
+
+--connection node_2
+--disable_query_log
+--eval CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = $NODE_MYPORT_1;
+--enable_query_log
+CALL mtr.add_suppression("Pending to replicate MySQL GTID event");
+START REPLICA USER = 'root';
+
+# Replica workers copy the global debug setting when they start, so set it and
+# restart them before anything is replicated (the DDL below doesn't pass
+# wsrep_before_prepare(); T0, T1 and T2 do).
+SET GLOBAL debug = "+d,wsrep_before_prepare_before_async_monitor";
+STOP REPLICA SQL_THREAD;
+START REPLICA SQL_THREAD;
+
+--connection node_1
+CREATE TABLE t1 (a INT PRIMARY KEY, b INT) ENGINE = InnoDB;
+CREATE TABLE t2 (a INT PRIMARY KEY) ENGINE = InnoDB;
+CREATE TABLE t3 (a INT PRIMARY KEY) ENGINE = InnoDB;
+--let $src_uuid = `SELECT @@global.server_uuid`
+--let $gno = `SELECT CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(@@global.gtid_executed, ':', -1), '-', -1) AS UNSIGNED)`
+--let $gno_t1 = `SELECT $gno + 2`
+
+--connection node_2
+--let $wait_condition = SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_name = 't3'
+--source include/wait_condition.inc
+
+# Mark T1's GTID as executed on the replica, so its worker calls skip().
+--disable_query_log
+--eval SET GTID_NEXT = '$src_uuid:$gno_t1'
+BEGIN;
+COMMIT;
+SET GTID_NEXT = AUTOMATIC;
+--enable_query_log
+
+# A local uncommitted insert of the same key blocks T0.
+--connect node_2_l1, 127.0.0.1, root, , test, $NODE_MYPORT_2
+SET SESSION wsrep_sync_wait = 0;
+BEGIN;
+INSERT INTO t1 VALUES (1, 0);
+
+# Different tables, so the source's write-set tracking makes them parallel.
+--connection node_1
+INSERT INTO t1 VALUES (1, 1);
+INSERT INTO t2 VALUES (1);
+INSERT INTO t3 VALUES (1);
+
+# T0 is blocked. Give T1's worker time to call skip(T1).
+--connection node_2
+--let $wait_condition = SELECT COUNT(*) = 1 FROM information_schema.innodb_trx WHERE trx_state = 'LOCK WAIT'
+--source include/wait_condition.inc
+--sleep 2
+
+# Release T0 and let it through the sync point; it enters, leaves and commits.
+--connection node_2_l1
+ROLLBACK;
+--connection node_2
+SET DEBUG_SYNC = 'now WAIT_FOR wsrep_before_prepare_before_async_monitor.reached';
+SET DEBUG_SYNC = 'now SIGNAL wsrep_before_prepare_before_async_monitor.continue';
+--let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE a = 1 AND b = 1
+--source include/wait_condition.inc
+--let $assert_text = T1 was skipped on the replica (GTID already executed)
+--let $assert_cond = [SELECT COUNT(*) FROM t2] = 0
+--source include/assert.inc
+
+# T2 is stopped before the monitor. Kill its worker. With the bug, the server
+# aborts here in leave().
+SET DEBUG_SYNC = 'now WAIT_FOR wsrep_before_prepare_before_async_monitor.reached';
+SET GLOBAL debug = "-d,wsrep_before_prepare_before_async_monitor";
+--let $t2_id = `SELECT id FROM information_schema.processlist WHERE state LIKE 'debug sync point%' AND user = 'system user'`
+--disable_query_log
+--eval KILL QUERY $t2_id
+--enable_query_log
+--sleep 3
+
+# Correct behaviour: the server is still up.
+--let $assert_text = The server is still up after the worker was killed
+--let $assert_cond = [SELECT 1] = 1
+--source include/assert.inc
+
+#
+# Cleanup
+#
+--disconnect node_2_l1
+SET DEBUG_SYNC = 'RESET';
+STOP REPLICA;
+RESET REPLICA ALL;
+CALL mtr.add_suppression("Replica SQL for channel");
+CALL mtr.add_suppression("Worker [0-9]+ failed executing transaction");
+CALL mtr.add_suppression("The replica coordinator and worker threads are stopped");
+--connection node_1
+DROP TABLE t1, t2, t3;
