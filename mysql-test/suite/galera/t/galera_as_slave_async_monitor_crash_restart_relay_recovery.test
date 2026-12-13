@@ -1,0 +1,10 @@
+#
+# Same as galera_as_slave_async_monitor_crash_restart, with relay_log_recovery=ON (GTID auto-positioning): a restart
+# discards the relay log and fetches only what the replica lacks, so nothing
+# should be skipped. Checks this workaround.
+#
+--source include/big_test.inc
+--source include/have_log_bin.inc
+--source include/force_restart.inc
+
+--source suite/galera/include/async_monitor_crash_restart.inc

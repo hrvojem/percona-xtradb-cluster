@@ -1,0 +1,13 @@
+!include ../galera_1node_as_slave.cnf
+
+[mysqld]
+gtid-mode=ON
+log-bin=mysqld-bin
+log-slave-updates
+enforce-gtid-consistency
+binlog-format=ROW
+
+[mysqld.2]
+replica-parallel-workers=4
+replica-preserve-commit-order=ON
+relay-log-recovery=ON

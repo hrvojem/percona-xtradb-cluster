@@ -1,0 +1,9 @@
+#
+# Same as galera_as_slave_async_monitor_crash_restart, with replica_checkpoint_period=10 (ms): fewer transactions are
+# re-read after a restart. Checks whether that is enough to avoid the stall.
+#
+--source include/big_test.inc
+--source include/have_log_bin.inc
+--source include/force_restart.inc
+
+--source suite/galera/include/async_monitor_crash_restart.inc

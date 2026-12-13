@@ -1,0 +1,9 @@
+#
+# Same as galera_as_slave_async_monitor_crash_restart, with relay_log_recovery=ON and clean restarts.
+#
+--source include/big_test.inc
+--source include/have_log_bin.inc
+--source include/force_restart.inc
+
+--let $clean_restart = 1
+--source suite/galera/include/async_monitor_crash_restart.inc
