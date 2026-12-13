@@ -1,0 +1,29 @@
+!include ../galera_3nodes_as_slave.cnf
+
+[mysqld]
+gtid-mode=ON
+enforce-gtid-consistency
+log-bin=mysqld-bin
+log-slave-updates
+binlog-format=ROW
+transaction-isolation=READ-COMMITTED
+
+[mysqld.2]
+replica-parallel-workers=4
+replica-preserve-commit-order=ON
+wsrep-use-async-monitor=OFF
+# Keep the replica's binlogs small: they grow fast under the workload.
+max-binlog-size=256M
+binlog-expire-logs-seconds=600
+wsrep_provider_options='base_port=@mysqld.2.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS;gcache.size=2G'
+
+[mysqld.3]
+# Not a replica: binlogs aren't needed and would fill the disk.
+skip-log-bin
+skip-log-replica-updates
+wsrep_provider_options='base_port=@mysqld.3.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS;gcache.size=2G'
+
+[mysqld.4]
+skip-log-bin
+skip-log-replica-updates
+wsrep_provider_options='base_port=@mysqld.4.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS;gcache.size=2G'

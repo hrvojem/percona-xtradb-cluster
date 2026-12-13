@@ -1,0 +1,5 @@
+#
+# galera_as_slave_async_monitor_view_change with wsrep_use_async_monitor=OFF: checks whether this
+# workaround for PXC-5387 avoids the hang after an eviction.
+#
+--source suite/galera/t/galera_as_slave_async_monitor_view_change.test

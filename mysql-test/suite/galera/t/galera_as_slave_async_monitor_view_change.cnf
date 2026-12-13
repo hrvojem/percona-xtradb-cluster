@@ -19,8 +19,10 @@ wsrep_provider_options='base_port=@mysqld.2.#galera_port;@ENV.WSREP_PROVIDER_TIM
 [mysqld.3]
 # Not a replica: binlogs aren't needed and would fill the disk.
 skip-log-bin
+skip-log-replica-updates
 wsrep_provider_options='base_port=@mysqld.3.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS;gcache.size=2G'
 
 [mysqld.4]
 skip-log-bin
+skip-log-replica-updates
 wsrep_provider_options='base_port=@mysqld.4.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS;gcache.size=2G'
