@@ -1,0 +1,9 @@
+#
+# Same as galera_as_slave_async_monitor_crash_restart, with
+# replica_parallel_workers=1 (no monitor is created): checks this workaround.
+#
+--source include/big_test.inc
+--source include/have_log_bin.inc
+--source include/force_restart.inc
+
+--source suite/galera/include/async_monitor_crash_restart.inc
