@@ -98,7 +98,29 @@ while ($c < $cycles)
   --source include/wait_condition.inc
   --connection node_2
   --sleep 5
-  --let $stuck = `SELECT COUNT(*) FROM performance_schema.replication_applier_status_by_worker w JOIN performance_schema.threads t USING (thread_id) JOIN information_schema.processlist p ON p.id = t.processlist_id WHERE w.applying_transaction_retries_count > 0 AND p.state LIKE 'wsrep: replicating and certifying%' AND p.time >= 5`
+  # A retried worker in "replicating and certifying" is a candidate. The
+  # process list's TIME is replication lag for replica threads, so it can't
+  # tell a stuck worker from a busy one. A candidate counts as stuck only if
+  # 90 seconds later it is still on the same transaction in the same state and
+  # gtid_executed hasn't changed.
+  --let $_cand_q = SELECT IFNULL(GROUP_CONCAT(w.applying_transaction ORDER BY w.worker_id), '') FROM performance_schema.replication_applier_status_by_worker w JOIN performance_schema.threads t USING (thread_id) JOIN information_schema.processlist p ON p.id = t.processlist_id WHERE w.applying_transaction_retries_count > 0 AND p.state LIKE 'wsrep: replicating and certifying%'
+  --let $_cand1 = `$_cand_q`
+  --let $_ncand = `SELECT LENGTH('$_cand1') > 0`
+  if ($_ncand)
+  {
+    --let $_e1 = `SELECT GTID_SUBTRACT(@@GLOBAL.gtid_executed, '')`
+    --sleep 90
+    --let $_e2 = `SELECT GTID_SUBTRACT(@@GLOBAL.gtid_executed, '')`
+    --let $_cand2 = `$_cand_q`
+    if ($_e1 == $_e2)
+    {
+      if ($_cand1 == $_cand2)
+      {
+        --let $stuck = 1
+      }
+    }
+    --exec echo "cycle $c: retried worker in certifying; stuck=$stuck" >> $MYSQLTEST_VARDIR/log/view_change_cycles.log
+  }
   --inc $c
   if ($stuck)
   {
