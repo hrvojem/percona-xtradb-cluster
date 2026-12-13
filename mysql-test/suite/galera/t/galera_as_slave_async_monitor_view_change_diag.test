@@ -1,0 +1,6 @@
+#
+# galera_as_slave_async_monitor_view_change with conflict logging on the replica (wsrep_log_conflicts,
+# cert.log_conflicts, log_error_verbosity=3): shows why a worker gets 1213
+# at the eviction view change (PXC-5387).
+#
+--source suite/galera/t/galera_as_slave_async_monitor_view_change.test
