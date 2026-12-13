@@ -1,0 +1,6 @@
+#
+# galera_as_slave_async_monitor_view_change_diag with Galera debug logging (debug=yes) on the replica: logs
+# "ReplicatorSMM::send failed: <errno>" and other non-conflict certification
+# failures at the eviction configuration change (PXC-5387).
+#
+--source suite/galera/t/galera_as_slave_async_monitor_view_change.test
