@@ -1,0 +1,16 @@
+!include ../galera_3nodes.cnf
+
+[mysqld]
+# Large write sets for minutes: no binlogs (they would fill the disk), and a
+# gcache big enough that the evicted node rejoins by IST.
+skip-log-bin
+skip-log-replica-updates
+
+[mysqld.1]
+wsrep_provider_options='base_port=@mysqld.1.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS;gcache.size=1G'
+
+[mysqld.2]
+wsrep_provider_options='base_port=@mysqld.2.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS;gcache.size=1G'
+
+[mysqld.3]
+wsrep_provider_options='base_port=@mysqld.3.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS;gcache.size=1G'
